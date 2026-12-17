@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Wall: architecture</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 18mm 16mm; }
+  :root { --ink: #1d2430; --soft: #5a6577; --line: #c9d1dc; --pure: #e8f3ea; --pureb: #3f8f55; --shell: #fdf0e4; --shellb: #c77a2c; --data: #eaf0fb; --datab: #3d66b8; }
+  body { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; color: var(--ink); font-size: 10.5pt; line-height: 1.45; }
+  h1 { font-size: 26pt; margin: 0 0 4px; }
+  h2 { font-size: 15pt; margin: 22px 0 6px; padding-bottom: 3px; border-bottom: 2px solid var(--ink); break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 14px 0 4px; break-after: avoid; }
+  p { margin: 5px 0; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 9pt; background: #f2f4f7; padding: 0 3px; border-radius: 3px; }
+  pre { font-family: Menlo, Consolas, monospace; font-size: 8.6pt; background: #f5f7fa; border: 1px solid var(--line); border-radius: 5px; padding: 8px 10px; line-height: 1.35; break-inside: avoid; white-space: pre-wrap; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 10px; font-size: 9.4pt; break-inside: auto; }
+  th, td { border: 1px solid var(--line); padding: 4px 6px; vertical-align: top; text-align: left; }
+  th { background: #eef1f5; }
+  tr { break-inside: avoid; }
+  .subtitle { color: var(--soft); font-size: 12pt; margin-bottom: 14px; }
+  .figure { margin: 10px 0 12px; text-align: center; break-inside: avoid; }
+  .caption { color: var(--soft); font-size: 9pt; margin-top: 3px; }
+  .tag { display: inline-block; font-size: 8pt; padding: 0 5px; border-radius: 3px; font-weight: 600; }
+  .pure { background: var(--pure); color: var(--pureb); border: 1px solid var(--pureb); }
+  .shell { background: var(--shell); color: var(--shellb); border: 1px solid var(--shellb); }
+  .note { border-left: 3px solid var(--datab); background: var(--data); padding: 6px 10px; margin: 8px 0; break-inside: avoid; }
+  .page-break { break-before: page; }
+  ul, ol { margin: 4px 0 6px 18px; padding: 0; }
+  li { margin: 2px 0; }
+  .toc { columns: 2; font-size: 10pt; }
+  svg text { font-family: -apple-system, "Helvetica Neue", Arial, sans-serif; }
+</style>
+</head>
+<body>
+
+<h1>The Wall</h1>
+<div class="subtitle">A brick-breaker in Scala 2.13 with Swing: architecture, the Elm architecture and how it's applied, and what every class is responsible for.</div>
+
+<div class="note">
+<b>In one paragraph.</b> The game follows the <b>Elm architecture</b>: one immutable value (<code>World</code>) holds the whole
+program state; a pure function (<code>World.update</code>) turns the current world and an event into the next world plus a list of
+effects to perform; another pure function (<code>Renderer.view</code>) turns the world into a list of shapes to draw. A small
+imperative <b>runtime</b> (<code>GamePanel</code>) is the only place with mutable state and side effects: it feeds events in, keeps the
+latest world, performs the effects, plays music and paints. Everything else is pure and unit tested.
+</div>
+
+<h3>Contents</h3>
+<div class="toc">
+<ol>
+  <li>Overview and technology</li>
+  <li>The Elm architecture</li>
+  <li>How Elm is implemented here</li>
+  <li>The runtime loop step by step</li>
+  <li>Pure core and imperative shell</li>
+  <li>Classes and responsibilities</li>
+  <li>The domain model</li>
+  <li>Game logic: State steps</li>
+  <li>Drawing as data</li>
+  <li>Sound and music</li>
+  <li>Stages, power-ups and backgrounds</li>
+  <li>Testing</li>
+  <li>How to extend: a worked example</li>
+  <li>Native build (GraalVM, macOS)</li>
+</ol>
+</div>
+
+<!-- ============================================================ -->
+<h2>1. Overview and technology</h2>
+<p>The player moves a paddle with two keys (redefinable) to keep a ball in play and break a wall of coloured bricks. There are
+endless stages (three hand-made, then generated ones), bricks that need several hits, unbreakable steel bricks, power-ups
+(laser, multi-ball, sticky paddle, longer paddle), five background songs and six city backgrounds.</p>
+<table>
+  <tr><th>Concern</th><th>Technology</th></tr>
+  <tr><td>Language, build</td><td>Scala 2.13, sbt; Java 21</td></tr>
+  <tr><td>Window and input</td><td>scala-swing (a Scala wrapper over Java Swing), <code>javax.swing.Timer</code> at 60 Hz</td></tr>
+  <tr><td>Drawing</td><td><code>java.awt.Graphics2D</code> primitives (rectangles, ovals, lines, text) plus PNG pictures</td></tr>
+  <tr><td>Functional toolkit</td><td>cats-core: <code>State</code> for the game rules, <code>Kleisli</code> for drawing</td></tr>
+  <tr><td>Sound effects</td><td><code>javax.sound.sampled</code>: square waves synthesised in code into <code>Clip</code>s</td></tr>
+  <tr><td>Music</td><td><code>javax.sound.midi</code>: songs written as data, played by the JDK's MIDI sequencer</td></tr>
+  <tr><td>Settings</td><td><code>java.util.prefs</code> (the chosen keys)</td></tr>
+  <tr><td>Tests</td><td>munit</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2>2. The Elm architecture</h2>
+<p>The Elm architecture comes from the Elm language, where every program has the same shape. It splits a program into:</p>
+<table>
+  <tr><th>Elm concept</th><th>What it is</th></tr>
+  <tr><td><b>Model</b></td><td>One immutable value with the whole state of the program.</td></tr>
+  <tr><td><b>Msg</b> (message)</td><td>Something that happened: a key press, a timer tick, a result coming back.</td></tr>
+  <tr><td><b>update</b></td><td>A pure function <code>(Model, Msg) =&gt; (Model, Cmd)</code>: the next model, plus commands describing side effects to perform.</td></tr>
+  <tr><td><b>Cmd</b> (command)</td><td>A description of a side effect (play a sound, save a file, get a random number). Data, not an action.</td></tr>
+  <tr><td><b>view</b></td><td>A pure function <code>Model =&gt; Html</code>: what the screen should look like, as data.</td></tr>
+  <tr><td><b>Runtime</b></td><td>The only impure part. It owns the current model, turns the outside world into messages, calls <code>update</code> and <code>view</code>, performs the commands and renders.</td></tr>
+</table>
+<p>The benefit: all the rules of the program live in pure functions, which are easy to reason about and to test (give a model and a
+message, check the result). Side effects are pushed to the edge, into a runtime that has no rules of its own. Randomness and other
+effects become messages coming back in, so <code>update</code> stays deterministic.</p>
+
+<div class="figure">
+<svg width="660" height="250" viewBox="0 0 660 250">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker>
+  </defs>
+  <rect x="215" y="10" width="230" height="56" rx="8" fill="#fdf0e4" stroke="#c77a2c" stroke-width="1.5"/>
+  <text x="330" y="34" text-anchor="middle" font-size="14" font-weight="700">Runtime</text>
+  <text x="330" y="52" text-anchor="middle" font-size="10.5" fill="#5a6577">owns the model, performs commands</text>
+
+  <rect x="20" y="160" width="170" height="56" rx="8" fill="#e8f3ea" stroke="#3f8f55" stroke-width="1.5"/>
+  <text x="105" y="184" text-anchor="middle" font-size="14" font-weight="700">update</text>
+  <text x="105" y="202" text-anchor="middle" font-size="10.5" fill="#5a6577">(Model, Msg) =&gt; (Model, Cmd)</text>
+
+  <rect x="470" y="160" width="170" height="56" rx="8" fill="#e8f3ea" stroke="#3f8f55" stroke-width="1.5"/>
+  <text x="555" y="184" text-anchor="middle" font-size="14" font-weight="700">view</text>
+  <text x="555" y="202" text-anchor="middle" font-size="10.5" fill="#5a6577">Model =&gt; screen as data</text>
+
+  <rect x="265" y="165" width="130" height="46" rx="8" fill="#eaf0fb" stroke="#3d66b8" stroke-width="1.5"/>
+  <text x="330" y="193" text-anchor="middle" font-size="14" font-weight="700">Model</text>
+
+  <path d="M218,52 C150,70 110,110 105,155" fill="none" stroke="#1d2430" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="118" y="100" font-size="11" text-anchor="end">Msg (key, tick, result)</text>
+  <path d="M190,188 L260,188" fill="none" stroke="#1d2430" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="196" y="180" font-size="10.5">new Model</text>
+  <path d="M105,218 C110,245 300,248 300,214" fill="none" stroke="#1d2430" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#a)"/>
+  <path d="M150,160 C180,110 220,80 250,68" fill="none" stroke="#c77a2c" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#a)"/>
+  <text x="214" y="132" font-size="11" fill="#c77a2c">Cmd (effects)</text>
+  <path d="M395,188 L465,188" fill="none" stroke="#1d2430" stroke-width="1.5" marker-end="url(#a)"/>
+  <path d="M555,158 C550,110 500,70 448,48" fill="none" stroke="#1d2430" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="545" y="100" font-size="11">screen description</text>
+</svg>
+<div class="caption">Figure 1. The Elm loop. Green boxes are pure functions, the orange box is the only impure part.</div>
+</div>
+
+<!-- ============================================================ -->
+<h2>3. How Elm is implemented here</h2>
+<table>
+  <tr><th>Elm</th><th>In The Wall</th><th>File</th></tr>
+  <tr><td>Model</td><td><code>World(game, bindings, held, musicOn, showBonuses)</code>; the game itself is <code>Game</code></td><td>World.scala, Model.scala</td></tr>
+  <tr><td>Msg</td><td><code>Event</code>: <code>Tick</code>, <code>KeyDown(key)</code>, <code>KeyUp(key)</code>, <code>Launch(angle)</code></td><td>World.scala</td></tr>
+  <tr><td>Cmd</td><td><code>Effect</code>: <code>Play(sfx)</code>, <code>SaveKeys(keys)</code>, <code>RandomLaunchAngle</code></td><td>World.scala</td></tr>
+  <tr><td>update</td><td><code>World.update(world, event): (World, List[Effect])</code></td><td>World.scala (+ GameLogic)</td></tr>
+  <tr><td>view</td><td><code>Renderer.view(world): List[Shape]</code></td><td>Renderer.scala</td></tr>
+  <tr><td>"view" for sound</td><td><code>World.music(world): Music</code>: which song and tempo should be heard</td><td>World.scala</td></tr>
+  <tr><td>Runtime</td><td><code>GamePanel</code>: Swing events in, <code>var world</code>, effects, music, painting</td><td>GamePanel.scala</td></tr>
+  <tr><td>Virtual DOM / renderer</td><td><code>Painter</code>: interprets the shapes on a <code>Graphics2D</code></td><td>Painter.scala</td></tr>
+</table>
+
+<h3>Messages: <code>Event</code></h3>
+<ul>
+  <li><b>Tick</b>: sent by a Swing timer 60 times a second. Advances the game one frame.</li>
+  <li><b>KeyDown / KeyUp</b>: Swing key events. The world keeps the set of <code>held</code> keys; movement is read from it on each tick, so holding a key moves smoothly, independent of the keyboard's auto-repeat.</li>
+  <li><b>Launch(angle)</b>: the answer to the <code>RandomLaunchAngle</code> effect (see below).</li>
+</ul>
+
+<h3>Commands: <code>Effect</code></h3>
+<ul>
+  <li><b>Play(sfx)</b>: play a sound effect. The game logic only <i>names</i> sounds (<code>Sfx.BrickHit</code>, <code>Sfx.Laser</code>…); the runtime plays them.</li>
+  <li><b>SaveKeys(keys)</b>: store the redefined keys in the user preferences.</li>
+  <li><b>RandomLaunchAngle</b>: ask the runtime for a random angle. Randomness is a side effect, so <code>update</code> doesn't call
+  <code>Random</code>: pressing SPACE while serving returns this effect, the runtime picks an angle and dispatches
+  <code>Event.Launch(angle)</code>, and <code>update</code> launches the ball with it. This keeps <code>update</code> deterministic and
+  testable: a test simply sends <code>Launch(0)</code>.</li>
+</ul>
+
+<div class="figure">
+<svg width="660" height="215" viewBox="0 0 660 215">
+  <defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker></defs>
+  <g font-size="11">
+    <rect x="30" y="10" width="140" height="30" rx="5" fill="#fdf0e4" stroke="#c77a2c"/><text x="100" y="30" text-anchor="middle" font-weight="700">GamePanel (runtime)</text>
+    <rect x="460" y="10" width="160" height="30" rx="5" fill="#e8f3ea" stroke="#3f8f55"/><text x="540" y="30" text-anchor="middle" font-weight="700">World.update (pure)</text>
+    <line x1="100" y1="40" x2="100" y2="205" stroke="#c77a2c" stroke-dasharray="4 3"/>
+    <line x1="540" y1="40" x2="540" y2="205" stroke="#3f8f55" stroke-dasharray="4 3"/>
+    <path d="M100,62 L536,62" stroke="#1d2430" marker-end="url(#b)"/><text x="320" y="57" text-anchor="middle">KeyDown(Space) while serving</text>
+    <path d="M540,92 L104,92" stroke="#c77a2c" stroke-dasharray="5 3" marker-end="url(#b)"/><text x="320" y="87" text-anchor="middle" fill="#c77a2c">same world + Effect.RandomLaunchAngle</text>
+    <rect x="40" y="103" width="120" height="30" rx="4" fill="#fff" stroke="#c77a2c"/><text x="100" y="122" text-anchor="middle">Random.between(-30°, 30°)</text>
+    <path d="M100,150 L536,150" stroke="#1d2430" marker-end="url(#b)"/><text x="320" y="145" text-anchor="middle">Launch(angle)</text>
+    <path d="M540,180 L104,180" stroke="#1d2430" marker-end="url(#b)"/><text x="320" y="175" text-anchor="middle">world with the ball launched + Effect.Play(Sfx.Launch)</text>
+  </g>
+</svg>
+<div class="caption">Figure 2. An effect that comes back as a message: how the random launch angle stays out of the pure code.</div>
+</div>
+
+<h3>The "view" for sound</h3>
+<p>Background music is handled declaratively, like the screen. <code>World.music(world)</code> is a pure function that says what
+should be heard right now: <code>Music.Silent</code>, or <code>Music.Playing(song, tempoBpm)</code> (the stage's song, faster as the
+ball speeds up; silent when paused or with music turned off). After every event the runtime calls
+<code>music.play(World.music(world))</code>; <code>MusicPlayer</code> compares with what's sounding and only acts on a change. Nobody
+has to remember to "start the music when launching" or "stop it when pausing": those follow from the state.</p>
+
+<!-- ============================================================ -->
+<h2 class="page-break">4. The runtime loop step by step</h2>
+<p>The whole runtime is about forty lines. Its heart:</p>
+<pre>private var world: World = initial                     // the single piece of mutable state
+
+private val timer = new Timer(1000 / 60, _ =&gt; dispatch(Event.Tick))
+
+reactions += {
+  case KeyPressed(_, key, _, _)  =&gt; dispatch(Event.KeyDown(key))
+  case KeyReleased(_, key, _, _) =&gt; dispatch(Event.KeyUp(key))
+}
+
+private def dispatch(event: Event): Unit = {
+  val (next, effects) = World.update(world, event)       // 1. pure update
+  world = next                                           // 2. keep the new world
+  effects.distinct.foreach(perform)                      // 3. perform the commands
+  music.play(World.music(world))                         // 4. make the music match
+  repaint()                                              // 5. ask Swing to paint
+}
+
+override def paintComponent(g: Graphics2D): Unit =
+  Painter.paint(Renderer.view(world)).run(g)            // 6. view, then interpret on g</pre>
+
+<div class="figure">
+<svg width="660" height="300" viewBox="0 0 660 300">
+  <defs><marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker></defs>
+  <g font-size="11">
+    <rect x="10" y="20" width="120" height="44" rx="6" fill="#f2f4f7" stroke="#8a94a3"/><text x="70" y="38" text-anchor="middle" font-weight="700">Swing</text><text x="70" y="54" text-anchor="middle" fill="#5a6577">Timer, keyboard</text>
+    <rect x="190" y="20" width="160" height="44" rx="6" fill="#fdf0e4" stroke="#c77a2c"/><text x="270" y="38" text-anchor="middle" font-weight="700">GamePanel.dispatch</text><text x="270" y="54" text-anchor="middle" fill="#5a6577">var world</text>
+    <rect x="420" y="20" width="200" height="44" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="520" y="38" text-anchor="middle" font-weight="700">World.update</text><text x="520" y="54" text-anchor="middle" fill="#5a6577">keys, menus → GameLogic</text>
+    <rect x="420" y="100" width="200" height="44" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="520" y="118" text-anchor="middle" font-weight="700">GameLogic</text><text x="520" y="134" text-anchor="middle" fill="#5a6577">step, launch, action (State)</text>
+    <rect x="190" y="110" width="160" height="44" rx="6" fill="#fdf0e4" stroke="#c77a2c"/><text x="270" y="128" text-anchor="middle" font-weight="700">perform(effect)</text><text x="270" y="144" text-anchor="middle" fill="#5a6577">SoundPlayer, KeyBindings</text>
+    <rect x="10" y="110" width="120" height="44" rx="6" fill="#fdf0e4" stroke="#c77a2c"/><text x="70" y="128" text-anchor="middle" font-weight="700">MusicPlayer</text><text x="70" y="144" text-anchor="middle" fill="#5a6577">MIDI sequencer</text>
+    <rect x="190" y="200" width="160" height="44" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="270" y="218" text-anchor="middle" font-weight="700">Renderer.view</text><text x="270" y="234" text-anchor="middle" fill="#5a6577">World → List[Shape]</text>
+    <rect x="420" y="200" width="200" height="44" rx="6" fill="#fdf0e4" stroke="#c77a2c"/><text x="520" y="218" text-anchor="middle" font-weight="700">Painter</text><text x="520" y="234" text-anchor="middle" fill="#5a6577">List[Shape] → Graphics2D calls</text>
+    <rect x="10" y="200" width="120" height="44" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="70" y="218" text-anchor="middle" font-weight="700">World.music</text><text x="70" y="234" text-anchor="middle" fill="#5a6577">World → Music</text>
+    <path d="M130,42 L186,42" stroke="#1d2430" marker-end="url(#c)"/><text x="158" y="36" text-anchor="middle">Event</text>
+    <path d="M350,36 L416,36" stroke="#1d2430" marker-end="url(#c)"/><text x="383" y="30" text-anchor="middle">1</text>
+    <path d="M416,52 L354,52" stroke="#1d2430" marker-end="url(#c)"/><text x="383" y="80" text-anchor="middle">(World, Effects)</text>
+    <path d="M520,64 L520,96" stroke="#3f8f55" marker-end="url(#c)"/>
+    <path d="M270,64 L270,106" stroke="#1d2430" marker-end="url(#c)"/><text x="276" y="90">3</text>
+    <path d="M200,64 C150,80 100,90 70,106" stroke="#1d2430" fill="none" marker-end="url(#c)"/><text x="125" y="88">4</text>
+    <path d="M70,196 L70,158" stroke="#3f8f55" marker-end="url(#c)"/><text x="76" y="182">Music</text>
+    <path d="M300,64 C380,150 300,170 285,196" stroke="#1d2430" fill="none" stroke-dasharray="4 3" marker-end="url(#c)"/><text x="335" y="170">5-6 repaint</text>
+    <path d="M350,222 L416,222" stroke="#1d2430" marker-end="url(#c)"/><text x="383" y="216" text-anchor="middle">shapes</text>
+    <text x="520" y="272" text-anchor="middle" fill="#5a6577">pixels on screen</text><path d="M520,244 L520,260" stroke="#1d2430" marker-end="url(#c)"/>
+  </g>
+</svg>
+<div class="caption">Figure 3. What happens for every event. Numbers follow the comments in the code above.</div>
+</div>
+
+<div class="note">
+<b>Threading.</b> The Swing timer and the key events both run on the Swing event thread, and so does painting. That's why a
+plain <code>var</code> is enough: only one thread ever touches <code>world</code>.<br>
+<b>Timing.</b> If a frame takes longer than 16 ms, Swing's timer coalesces the late ticks into one. The game then runs a bit slower
+for a moment instead of jumping, and never piles up a queue of ticks.
+</div>
+
+<!-- ============================================================ -->
+<h2>5. Pure core and imperative shell</h2>
+<p>The code is split into a <span class="tag pure">pure core</span>, which never performs a side effect, and an
+<span class="tag shell">imperative shell</span>, which does and contains no game rules. The core is most of the code and all
+of the rules; the shell is small and dumb on purpose.</p>
+
+<div class="figure">
+<svg width="660" height="270" viewBox="0 0 660 270">
+  <rect x="10" y="10" width="420" height="250" rx="12" fill="#e8f3ea" stroke="#3f8f55" stroke-width="1.5"/>
+  <text x="220" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#3f8f55">Pure core: rules and data</text>
+  <g font-size="11">
+    <rect x="30" y="48" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="90" y="66" text-anchor="middle" font-weight="700">World</text><text x="90" y="81" text-anchor="middle" fill="#5a6577">update, music</text>
+    <rect x="160" y="48" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="220" y="66" text-anchor="middle" font-weight="700">GameLogic</text><text x="220" y="81" text-anchor="middle" fill="#5a6577">physics, power-ups</text>
+    <rect x="290" y="48" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="350" y="66" text-anchor="middle" font-weight="700">Model</text><text x="350" y="81" text-anchor="middle" fill="#5a6577">Game, Ball, Brick…</text>
+    <rect x="30" y="100" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="90" y="118" text-anchor="middle" font-weight="700">Renderer</text><text x="90" y="133" text-anchor="middle" fill="#5a6577">view</text>
+    <rect x="160" y="100" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="220" y="118" text-anchor="middle" font-weight="700">Shape / Fill</text><text x="220" y="133" text-anchor="middle" fill="#5a6577">drawing as data</text>
+    <rect x="290" y="100" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="350" y="118" text-anchor="middle" font-weight="700">Stage</text><text x="350" y="133" text-anchor="middle" fill="#5a6577">layouts, bonuses</text>
+    <rect x="30" y="152" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="90" y="170" text-anchor="middle" font-weight="700">Music / Song</text><text x="90" y="185" text-anchor="middle" fill="#5a6577">music as data</text>
+    <rect x="160" y="152" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="220" y="170" text-anchor="middle" font-weight="700">Songs</text><text x="220" y="185" text-anchor="middle" fill="#5a6577">five songs</text>
+    <rect x="290" y="152" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="350" y="170" text-anchor="middle" font-weight="700">Backgrounds</text><text x="350" y="185" text-anchor="middle" fill="#5a6577">cities per stage</text>
+    <rect x="30" y="204" width="120" height="40" rx="5" fill="#fff" stroke="#3f8f55"/><text x="90" y="222" text-anchor="middle" font-weight="700">KeyBindings</text><text x="90" y="237" text-anchor="middle" fill="#5a6577">value (+ load/save)</text>
+  </g>
+  <rect x="450" y="10" width="200" height="250" rx="12" fill="#fdf0e4" stroke="#c77a2c" stroke-width="1.5"/>
+  <text x="550" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#c77a2c">Imperative shell</text>
+  <g font-size="11">
+    <rect x="470" y="48" width="160" height="30" rx="5" fill="#fff" stroke="#c77a2c"/><text x="550" y="68" text-anchor="middle" font-weight="700">Main, GamePanel</text>
+    <rect x="470" y="88" width="160" height="30" rx="5" fill="#fff" stroke="#c77a2c"/><text x="550" y="108" text-anchor="middle" font-weight="700">Painter (+ Pictures)</text>
+    <rect x="470" y="128" width="160" height="30" rx="5" fill="#fff" stroke="#c77a2c"/><text x="550" y="148" text-anchor="middle" font-weight="700">SoundPlayer</text>
+    <rect x="470" y="168" width="160" height="30" rx="5" fill="#fff" stroke="#c77a2c"/><text x="550" y="188" text-anchor="middle" font-weight="700">MusicPlayer</text>
+    <rect x="470" y="208" width="160" height="30" rx="5" fill="#fff" stroke="#c77a2c"/><text x="550" y="228" text-anchor="middle" font-weight="700">KeyBindings.load/save</text>
+  </g>
+</svg>
+<div class="caption">Figure 4. Who is pure and who isn't. The shell depends on the core; the core never depends on the shell.</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 class="page-break">6. Classes and responsibilities</h2>
+<p>All sources are in <code>src/main/scala/wall</code>. Lines are approximate.</p>
+<table>
+  <tr><th style="width:17%">File</th><th style="width:8%">Kind</th><th>Responsibility</th><th style="width:30%">Main members</th></tr>
+  <tr><td><b>Main</b></td><td><span class="tag shell">shell</span></td><td>Entry point. Creates the window and the GamePanel with the saved keys, starts the timer.</td><td><code>Main extends SimpleSwingApplication</code></td></tr>
+  <tr><td><b>GamePanel</b></td><td><span class="tag shell">shell</span></td><td>The Elm runtime: turns Swing timer ticks and key events into Events, keeps the single <code>var world</code>, performs Effects, makes the music match, paints. No game rules.</td><td><code>dispatch</code>, <code>perform</code>, <code>paintComponent</code></td></tr>
+  <tr><td><b>World</b></td><td><span class="tag pure">pure</span></td><td>The Elm model, messages, commands and update. Handles menus, pause, music toggle, key redefinition, back doors; delegates the game itself to GameLogic. Also decides the music (<code>music</code>).</td><td><code>World</code>, <code>Event</code>, <code>Effect</code>, <code>update</code>, <code>music</code></td></tr>
+  <tr><td><b>Model</b></td><td><span class="tag pure">pure</span></td><td>The domain types and their small, local behaviour (moving, hitting, touching). Board size and tuning constants.</td><td><code>Game</code>, <code>Phase</code>, <code>Paddle</code>, <code>Ball</code>, <code>Brick</code>, <code>Strength</code>, <code>PowerUp</code>, <code>Capsule</code>, <code>Bullet</code>, <code>Sfx</code>, <code>Board</code></td></tr>
+  <tr><td><b>GameLogic</b></td><td><span class="tag pure">pure</span></td><td>The rules of play, frame by frame: paddle, balls, collisions, sub-steps, lost balls and lives, power-ups, bullets, clearing a stage. Written as cats <code>State</code> steps.</td><td><code>step</code>, <code>launch</code>, <code>action</code></td></tr>
+  <tr><td><b>Stage</b></td><td><span class="tag pure">pure</span></td><td>Brick layouts: three hand-made maps, then generated ones (seeded by the stage number, harder as it grows, checked to be playable). Hides the power-ups in bricks.</td><td><code>layout</code>, <code>map</code>, <code>parse</code>, <code>withBonuses</code>, <code>Bonuses</code></td></tr>
+  <tr><td><b>Renderer</b></td><td><span class="tag pure">pure</span></td><td>The Elm view: what the screen looks like for a world, as a list of shapes (background, HUD, bricks, paddle, capsules, bullets, balls, overlays).</td><td><code>view</code></td></tr>
+  <tr><td><b>Shape</b></td><td><span class="tag pure">pure</span></td><td>Drawing as data: the shapes and fills the renderer can ask for.</td><td><code>Rect</code>, <code>RoundRect</code>, <code>Oval</code>, <code>Line</code>, <code>Text</code>, <code>CenteredText</code>, <code>Picture</code>; <code>Fill</code></td></tr>
+  <tr><td><b>Painter</b></td><td><span class="tag shell">shell</span></td><td>Interpreter of shapes: turns them into <code>Graphics2D</code> calls, composed as a <code>Kleisli</code> that runs only when given a Graphics2D.</td><td><code>paint(shapes): Draw</code></td></tr>
+  <tr><td><b>Pictures</b></td><td><span class="tag shell">shell</span></td><td>Loads PNG resources once (cached). Used by the Painter, so the Renderer only names pictures.</td><td><code>load</code></td></tr>
+  <tr><td><b>Backgrounds</b></td><td><span class="tag pure">pure</span></td><td>The six cities and which stage shows which; the plain sky used if a picture can't be loaded.</td><td><code>City</code>, <code>all</code>, <code>forStage</code>, <code>Sky</code></td></tr>
+  <tr><td><b>SoundPlayer</b></td><td><span class="tag shell">shell</span></td><td>Sound effects: synthesises a short square-wave tune per <code>Sfx</code> at start-up into a <code>Clip</code>, and plays it on request.</td><td><code>play(sfx)</code></td></tr>
+  <tr><td><b>Music</b></td><td><span class="tag pure">pure</span></td><td>Music as data: what should be heard (<code>Music</code>), and a song as notes and instruments.</td><td><code>Music</code>, <code>Song</code>, <code>Note</code>, <code>Instrument</code></td></tr>
+  <tr><td><b>Songs</b></td><td><span class="tag pure">pure</span></td><td>The five original 8-bar songs, written with small helpers (melody bars, bass patterns, drum patterns, pads). One per stage in turn.</td><td><code>all</code>, <code>forStage</code></td></tr>
+  <tr><td><b>MusicPlayer</b></td><td><span class="tag shell">shell</span></td><td>Plays songs with the JDK MIDI sequencer, looping. Idempotent: only acts when the requested song or tempo differs from what's playing.</td><td><code>play(music)</code></td></tr>
+  <tr><td><b>KeyBindings</b></td><td>both</td><td>The chosen LEFT/RIGHT keys (a value), the reserved keys, and loading/saving them with <code>java.util.prefs</code> (the shell part, called by the runtime).</td><td><code>KeyBindings</code>, <code>Default</code>, <code>Reserved</code>, <code>load</code>, <code>save</code></td></tr>
+</table>
+<p>Outside the game: <code>tools/PixelArt.scala</code> is a separate script (run with scala-cli) that downloads the city photos from
+Wikimedia Commons and turns them into the 400×300, 64-colour pictures in <code>src/main/resources/backgrounds</code>.
+Their authors and licences are in <code>CREDITS.txt</code> next to them.</p>
+
+<!-- ============================================================ -->
+<h2 class="page-break">7. The domain model</h2>
+
+<div class="figure">
+<svg width="660" height="420" viewBox="0 0 660 420">
+  <defs>
+    <marker id="d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker>
+    <marker id="dia" viewBox="0 0 12 12" refX="1" refY="6" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,6 L6,0 L12,6 L6,12 z" fill="#1d2430"/></marker>
+  </defs>
+  <g font-size="10.5">
+    <!-- World -->
+    <rect x="230" y="8" width="200" height="80" rx="4" fill="#eaf0fb" stroke="#3d66b8"/>
+    <text x="330" y="24" text-anchor="middle" font-weight="700" font-size="12">World</text><line x1="230" y1="30" x2="430" y2="30" stroke="#3d66b8"/>
+    <text x="238" y="45">game: Game</text><text x="238" y="58">bindings: KeyBindings</text><text x="238" y="71">held: Set[Key]   musicOn, showBonuses</text>
+    <!-- KeyBindings -->
+    <rect x="470" y="20" width="160" height="44" rx="4" fill="#eaf0fb" stroke="#3d66b8"/>
+    <text x="550" y="36" text-anchor="middle" font-weight="700" font-size="12">KeyBindings</text><text x="478" y="54">left, right: Key</text>
+    <path d="M430,42 L466,42" stroke="#1d2430" marker-end="url(#d)"/>
+    <!-- Game -->
+    <rect x="215" y="120" width="230" height="122" rx="4" fill="#eaf0fb" stroke="#3d66b8"/>
+    <text x="330" y="136" text-anchor="middle" font-weight="700" font-size="12">Game</text><line x1="215" y1="142" x2="445" y2="142" stroke="#3d66b8"/>
+    <text x="223" y="157">phase: Phase</text><text x="223" y="170">paddle: Paddle</text><text x="223" y="183">balls: List[Ball]</text>
+    <text x="223" y="196">bricks: Vector[Brick]</text><text x="223" y="209">lives, score, stage: Int</text>
+    <text x="223" y="222">power: Option[PaddlePower]</text><text x="223" y="235">capsules: List[Capsule], bullets: List[Bullet]</text>
+    <path d="M330,88 L330,116" stroke="#1d2430" marker-end="url(#d)"/>
+    <!-- Phase -->
+    <rect x="10" y="110" width="170" height="136" rx="4" fill="#f6f2fd" stroke="#7a5bb8"/>
+    <text x="95" y="126" text-anchor="middle" font-weight="700" font-size="12">Phase (sealed)</text><line x1="10" y1="132" x2="180" y2="132" stroke="#7a5bb8"/>
+    <text x="18" y="147">Title</text><text x="18" y="160">Serve</text><text x="18" y="173">Playing</text><text x="18" y="186">Paused</text><text x="18" y="199">StageCleared</text><text x="18" y="212">GameOver</text><text x="18" y="225">RedefineKeys(left, error)</text><text x="18" y="238">LifeLost(frame)</text>
+    <path d="M215,160 L184,160" stroke="#1d2430" marker-end="url(#d)"/>
+    <!-- Paddle -->
+    <rect x="480" y="120" width="160" height="56" rx="4" fill="#eaf0fb" stroke="#3d66b8"/>
+    <text x="560" y="136" text-anchor="middle" font-weight="700" font-size="12">Paddle</text><line x1="480" y1="142" x2="640" y2="142" stroke="#3d66b8"/>
+    <text x="488" y="157">x, width</text><text x="488" y="170">move, resized, centerX</text>
+    <path d="M445,170 L476,150" stroke="#1d2430" marker-end="url(#d)"/>
+    <!-- Ball -->
+    <rect x="480" y="196" width="160" height="82" rx="4" fill="#eaf0fb" stroke="#3d66b8"/>
+    <text x="560" y="212" text-anchor="middle" font-weight="700" font-size="12">Ball</text><line x1="480" y1="218" x2="640" y2="218" stroke="#3d66b8"/>
+    <text x="488" y="233">x, y, vx, vy, prevX, prevY</text><text x="488" y="246">idleBounces</text><text x="488" y="259">stuck: Option[Double]</text><text x="488" y="272">advance, spedUp, direction</text>
+    <path d="M445,186 L476,220" stroke="#1d2430" marker-end="url(#d)"/><text x="452" y="214">0..15</text>
+    <!-- Brick -->
+    <rect x="215" y="290" width="200" height="82" rx="4" fill="#eaf0fb" stroke="#3d66b8"/>
+    <text x="315" y="306" text-anchor="middle" font-weight="700" font-size="12">Brick</text><line x1="215" y1="312" x2="415" y2="312" stroke="#3d66b8"/>
+    <text x="223" y="327">x, y, row</text><text x="223" y="340">strength: Strength</text><text x="223" y="353">bonus: Option[PowerUp]</text><text x="223" y="366">hit, touches, struckBy, points</text>
+    <path d="M315,242 L315,286" stroke="#1d2430" marker-end="url(#d)"/>
+    <!-- Strength -->
+    <rect x="10" y="290" width="170" height="56" rx="4" fill="#f6f2fd" stroke="#7a5bb8"/>
+    <text x="95" y="306" text-anchor="middle" font-weight="700" font-size="12">Strength (sealed)</text><line x1="10" y1="312" x2="180" y2="312" stroke="#7a5bb8"/>
+    <text x="18" y="327">Unbreakable</text><text x="18" y="340">Hits(left, total)</text>
+    <path d="M215,330 L184,322" stroke="#1d2430" marker-end="url(#d)"/>
+    <!-- PowerUp -->
+    <rect x="450" y="296" width="200" height="112" rx="4" fill="#f6f2fd" stroke="#7a5bb8"/>
+    <text x="550" y="312" text-anchor="middle" font-weight="700" font-size="12">PowerUp (sealed)</text><line x1="450" y1="318" x2="650" y2="318" stroke="#7a5bb8"/>
+    <text x="458" y="333">MultiBall</text><text x="458" y="348">PaddlePower (sealed):</text><text x="470" y="361">Laser, Sticky, Wide</text>
+    <text x="458" y="380">Capsule(powerUp, x, y)</text><text x="458" y="395">Bullet(x, y)</text>
+    <path d="M415,340 L446,340" stroke="#1d2430" marker-end="url(#d)"/>
+    <path d="M445,232 C470,260 470,290 470,292" stroke="#1d2430" fill="none" marker-end="url(#d)"/>
+  </g>
+</svg>
+<div class="caption">Figure 5. The model. Blue: case classes (immutable data). Purple: sealed traits (closed sets of cases, checked exhaustively by the compiler).</div>
+</div>
+
+<ul>
+  <li><b>Everything is immutable.</b> Changing anything means building a new value with <code>copy</code>. A frame is a function from
+  the old <code>Game</code> to the new one.</li>
+  <li><b>Sealed traits model choices.</b> <code>Phase</code>, <code>Strength</code>, <code>PowerUp</code>, <code>Event</code>,
+  <code>Effect</code>, <code>Sfx</code>, <code>Music</code>, <code>Shape</code>: the compiler warns if a <code>match</code> forgets a case,
+  so adding a new power-up shows every place that must handle it.</li>
+  <li><b>Types enforce rules.</b> <code>Game.power</code> is an <code>Option[PaddlePower]</code>: multi-ball, which is instant, can't
+  be stored there by mistake.</li>
+  <li><b>Behaviour lives with its data when it's local:</b> <code>Ball.advance</code>, <code>Brick.hit</code>,
+  <code>Paddle.move</code>, <code>Capsule.caughtBy</code>. Rules involving several objects (collisions, scoring, power-ups) live in
+  GameLogic.</li>
+</ul>
+
+<h3>Phases</h3>
+<div class="figure">
+<svg width="660" height="195" viewBox="0 0 660 195">
+  <defs><marker id="e" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker></defs>
+  <g font-size="10.5">
+    <rect x="10" y="60" width="70" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="45" y="79" text-anchor="middle" font-weight="700">Title</text>
+    <rect x="130" y="60" width="70" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="165" y="79" text-anchor="middle" font-weight="700">Serve</text>
+    <rect x="270" y="60" width="80" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="310" y="79" text-anchor="middle" font-weight="700">Playing</text>
+    <rect x="270" y="130" width="80" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="310" y="149" text-anchor="middle" font-weight="700">Paused</text>
+    <rect x="430" y="20" width="110" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="485" y="39" text-anchor="middle" font-weight="700">StageCleared</text>
+    <rect x="430" y="100" width="110" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="485" y="119" text-anchor="middle" font-weight="700">GameOver</text>
+    <rect x="10" y="130" width="110" height="30" rx="15" fill="#f6f2fd" stroke="#7a5bb8"/><text x="65" y="149" text-anchor="middle" font-weight="700">RedefineKeys</text>
+    <path d="M80,75 L126,75" stroke="#1d2430" marker-end="url(#e)"/><text x="103" y="68" text-anchor="middle">SPACE</text>
+    <path d="M200,75 L266,75" stroke="#1d2430" marker-end="url(#e)"/><text x="233" y="68" text-anchor="middle">SPACE (launch)</text>
+    <path d="M285,92 C240,110 210,100 175,92" stroke="#1d2430" fill="none" marker-end="url(#e)"/><text x="225" y="113" text-anchor="middle">last ball lost → LifeLost</text>
+    <path d="M300,92 L300,126" stroke="#1d2430" marker-end="url(#e)"/><path d="M320,128 L320,94" stroke="#1d2430" marker-end="url(#e)"/><text x="326" y="115">P</text>
+    <path d="M350,68 L426,40" stroke="#1d2430" marker-end="url(#e)"/><text x="372" y="46" text-anchor="middle">wall cleared</text>
+    <path d="M350,82 L426,110" stroke="#1d2430" marker-end="url(#e)"/><text x="365" y="108">last life exploded</text>
+    <path d="M485,20 C470,0 200,0 170,56" stroke="#1d2430" fill="none" marker-end="url(#e)"/><text x="330" y="12" text-anchor="middle">SPACE: next stage</text>
+    <path d="M485,130 C485,190 95,190 75,94" stroke="#1d2430" fill="none" marker-end="url(#e)"/><text x="290" y="191" text-anchor="middle">SPACE: new game</text>
+    <path d="M35,92 L35,126" stroke="#1d2430" marker-end="url(#e)"/><path d="M55,128 L55,94" stroke="#1d2430" marker-end="url(#e)"/><text x="62" y="115">K / keys done</text>
+  </g>
+</svg>
+<div class="caption">Figure 6. Phases of a game (ESC from any game phase goes back to the title). Losing the last ball always goes
+through <code>LifeLost(frame)</code>: the paddle explodes; with lives left the spare one flies down from the HUD and the game serves
+(1.5 s), on the last life it's game over once the explosion ends (0.75 s).
+The Renderer draws that animation from the frame number alone, so the model holds no particles.</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 class="page-break">8. Game logic: State steps</h2>
+<p><code>GameLogic</code> is written with the cats <code>State</code> monad. A rule is a <code>Step = State[Game, List[Sfx]]</code>:
+it reads and updates the game, and returns the sounds it wants played. Steps are chained with <code>flatSequence</code>, which runs
+them in order, passing the updated game from one to the next and concatenating the sounds. The public API is plain functions:</p>
+<pre>def step(game: Game, input: Input): (Game, List[Sfx])      // one frame
+def launch(game: Game, angle: Double): (Game, List[Sfx])   // SPACE while serving (angle comes from the runtime)
+def action(game: Game): (Game, List[Sfx])                  // SPACE while playing: release stuck balls or fire the laser</pre>
+
+<h3>One frame while playing</h3>
+<div class="figure">
+<svg width="660" height="245" viewBox="0 0 660 245">
+  <defs><marker id="f" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker></defs>
+  <g font-size="10.5">
+    <rect x="5" y="10" width="95" height="36" rx="5" fill="#e8f3ea" stroke="#3f8f55"/><text x="52" y="32" text-anchor="middle" font-weight="700">movePaddle</text>
+    <rect x="115" y="10" width="110" height="36" rx="5" fill="#e8f3ea" stroke="#3f8f55"/><text x="170" y="32" text-anchor="middle" font-weight="700">carryStuckBalls</text>
+    <rect x="240" y="10" width="140" height="36" rx="5" fill="#e8f3ea" stroke="#3f8f55" stroke-width="2"/><text x="310" y="32" text-anchor="middle" font-weight="700">play: N sub-steps</text>
+    <rect x="395" y="10" width="95" height="36" rx="5" fill="#e8f3ea" stroke="#3f8f55"/><text x="442" y="32" text-anchor="middle" font-weight="700">moveCapsules</text>
+    <rect x="505" y="10" width="80" height="36" rx="5" fill="#e8f3ea" stroke="#3f8f55"/><text x="545" y="32" text-anchor="middle" font-weight="700">moveBullets</text>
+    <rect x="595" y="10" width="62" height="36" rx="5" fill="#e8f3ea" stroke="#3f8f55"/><text x="626" y="32" text-anchor="middle" font-weight="700">clearWall</text>
+    <path d="M100,28 L112,28" stroke="#1d2430" marker-end="url(#f)"/><path d="M225,28 L237,28" stroke="#1d2430" marker-end="url(#f)"/><path d="M380,28 L392,28" stroke="#1d2430" marker-end="url(#f)"/><path d="M490,28 L502,28" stroke="#1d2430" marker-end="url(#f)"/><path d="M585,28 L592,28" stroke="#1d2430" marker-end="url(#f)"/>
+
+    <rect x="150" y="75" width="320" height="38" rx="5" fill="#fff" stroke="#3f8f55" stroke-dasharray="4 3"/>
+    <text x="310" y="92" text-anchor="middle" font-weight="700">one sub-step (fraction 1/N of the movement)</text>
+    <text x="310" y="106" text-anchor="middle">moveBalls  →  dropFallenBalls  →  clearWall</text>
+    <path d="M310,46 L310,72" stroke="#1d2430" marker-end="url(#f)"/>
+
+    <rect x="60" y="140" width="500" height="92" rx="5" fill="#fff" stroke="#3d66b8" stroke-dasharray="4 3"/>
+    <text x="310" y="157" text-anchor="middle" font-weight="700">moveBalls: for each ball (traverse), a BallStep over Turn(game, ball)</text>
+    <rect x="75" y="170" width="70" height="30" rx="4" fill="#eaf0fb" stroke="#3d66b8"/><text x="110" y="189" text-anchor="middle">advance</text>
+    <rect x="160" y="170" width="95" height="30" rx="4" fill="#eaf0fb" stroke="#3d66b8"/><text x="207" y="189" text-anchor="middle">bounceOffWalls</text>
+    <rect x="270" y="170" width="100" height="30" rx="4" fill="#eaf0fb" stroke="#3d66b8"/><text x="320" y="189" text-anchor="middle">bounceOffPaddle</text>
+    <rect x="385" y="170" width="70" height="30" rx="4" fill="#eaf0fb" stroke="#3d66b8"/><text x="420" y="189" text-anchor="middle">hitBrick</text>
+    <rect x="470" y="170" width="75" height="30" rx="4" fill="#eaf0fb" stroke="#3d66b8"/><text x="507" y="189" text-anchor="middle">unstick</text>
+    <path d="M145,185 L157,185" stroke="#1d2430" marker-end="url(#f)"/><path d="M255,185 L267,185" stroke="#1d2430" marker-end="url(#f)"/><path d="M370,185 L382,185" stroke="#1d2430" marker-end="url(#f)"/><path d="M455,185 L467,185" stroke="#1d2430" marker-end="url(#f)"/>
+    <text x="310" y="222" text-anchor="middle" fill="#5a6577">the game passes from ball to ball: a brick broken by one ball is already gone for the next</text>
+    <path d="M250,113 L250,137" stroke="#1d2430" marker-end="url(#f)"/>
+  </g>
+</svg>
+<div class="caption">Figure 7. The steps of one frame. Each box is a State step; the frame is their composition.</div>
+</div>
+
+<h3>Key design points</h3>
+<ul>
+  <li><b>Sub-steps.</b> A frame is split into enough sub-steps that the fastest ball moves at most 4 px each, so a fast ball can't
+  jump over a brick (which is 22 px tall). <code>whenPlaying</code> stops the remaining sub-steps if the stage was cleared or the
+  last ball lost halfway.</li>
+  <li><b>Balls as turns.</b> The per-ball rules are <code>BallStep = State[Turn, List[Sfx]]</code> where
+  <code>Turn(game, ball)</code> is the game plus the ball being moved. <code>moveBalls</code> uses <code>traverse</code> over the balls in
+  <code>State[Game, _]</code>, so the game flows through every ball's turn in order.</li>
+  <li><b>Collisions.</b> When a ball touches a brick while moving into it, it's put back where it was before this sub-step and its
+  velocity is reflected off the normal from the brick's closest point to that previous position (straight for a side, diagonal
+  for a corner). A graze while moving away doesn't count. Simpler rules let the ball drill through or freeze on steel corners.</li>
+  <li><b>No endless loops.</b> Each ball counts its "idle" bounces (walls and steel since it last touched the paddle or a breakable
+  brick); after 10 it's turned by 12°. A minimum vertical speed (30%) prevents flat side-to-side bounces.</li>
+  <li><b>One damage rule.</b> <code>damage(game, index)</code> applies a hit from a ball or a bullet: break (score, drop the
+  power-up's capsule), crack a tough brick, or clank on steel.</li>
+  <li><b>Power-ups.</b> A capsule caught by the paddle cancels the current power first (only one at a time), then: Laser and Sticky
+  and Wide set <code>power</code> (Wide also resizes the paddle around its centre); MultiBall splits every ball into five, up to 15.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>9. Drawing as data</h2>
+<p>The renderer never draws. It returns a description of the frame, a <code>List[Shape]</code> drawn back to front:</p>
+<pre>sealed trait Shape
+case class Rect(x, y, width, height, fill: Fill)          case class Line(x1, y1, x2, y2, color, width)
+case class RoundRect(x, y, width, height, arc, fill)      case class Text(text, x, y, font, color)
+case class Oval(x, y, width, height, fill)                case class CenteredText(text, y, font, color)
+case class Picture(resource, x, y, width, height, fallback: List[Shape])
+sealed trait Fill = Solid(color) | VerticalGradient(top, bottom)</pre>
+<p>The <code>Painter</code> interprets those shapes. Each <code>Graphics2D</code> call is wrapped as a
+<code>Draw = Kleisli[Id, Graphics2D, Unit]</code>: a composable "function that needs a Graphics2D". Shapes become Draws, combined
+with <code>*&gt;</code> and <code>traverse_</code>; nothing is drawn until the runtime supplies the real Graphics2D with
+<code>.run(g)</code>. So the Graphics2D appears in exactly one place, at the edge.</p>
+<div class="figure">
+<svg width="660" height="80" viewBox="0 0 660 80">
+  <defs><marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker></defs>
+  <g font-size="11">
+    <rect x="5" y="20" width="100" height="40" rx="6" fill="#eaf0fb" stroke="#3d66b8"/><text x="55" y="44" text-anchor="middle" font-weight="700">World</text>
+    <rect x="150" y="20" width="120" height="40" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="210" y="38" text-anchor="middle" font-weight="700">Renderer.view</text><text x="210" y="53" text-anchor="middle" fill="#5a6577">pure</text>
+    <rect x="315" y="20" width="100" height="40" rx="6" fill="#eaf0fb" stroke="#3d66b8"/><text x="365" y="44" text-anchor="middle" font-weight="700">List[Shape]</text>
+    <rect x="460" y="20" width="110" height="40" rx="6" fill="#fdf0e4" stroke="#c77a2c"/><text x="515" y="38" text-anchor="middle" font-weight="700">Painter.paint</text><text x="515" y="53" text-anchor="middle" fill="#5a6577">Kleisli, .run(g)</text>
+    <text x="625" y="44" text-anchor="middle" font-weight="700">pixels</text>
+    <path d="M105,40 L146,40" stroke="#1d2430" marker-end="url(#g)"/><path d="M270,40 L311,40" stroke="#1d2430" marker-end="url(#g)"/><path d="M415,40 L456,40" stroke="#1d2430" marker-end="url(#g)"/><path d="M570,40 L600,40" stroke="#1d2430" marker-end="url(#g)"/>
+  </g>
+</svg>
+<div class="caption">Figure 8. From world to pixels.</div>
+</div>
+<p>Benefits: the renderer is tested like any pure function (e.g. "a damaged brick shows two cracks", "the serve screen says
+STAGE 2 - PARIS"), and drawing code is concentrated in one small interpreter. The city backgrounds are a <code>Picture</code>: the
+renderer only names the PNG; <code>Pictures</code> loads it once; if it can't be loaded the painter draws the <code>fallback</code>
+shapes (a plain sky) instead.</p>
+
+<!-- ============================================================ -->
+<h2>10. Sound and music</h2>
+<ul>
+  <li><b>Sound effects.</b> GameLogic returns <code>Sfx</code> values; <code>World</code> wraps them as <code>Effect.Play</code>; the
+  runtime calls <code>SoundPlayer.play</code>. SoundPlayer synthesises every effect at start-up from a little "melody" of square-wave
+  notes (frequency, end frequency, duration) into 8-bit, 22 kHz <code>Clip</code>s, so playing is instant.</li>
+  <li><b>Music as data.</b> A <code>Song</code> is a name, a base tempo, a number of bars, instruments (General MIDI programs per
+  channel) and a list of <code>Note(channel, pitch, start, length, velocity)</code> in sixteenth notes. <code>Songs</code> writes the
+  five songs with helpers: <code>melody</code> (bars of notes and rests, checked to add up to a full bar), <code>bass</code> (a root per
+  bar plus a rhythm pattern), <code>drums</code> (a one-bar pattern) and <code>pads</code> (held chords).</li>
+  <li><b>Declarative playback.</b> <code>World.music</code> says what should sound; <code>MusicPlayer</code> builds one MIDI
+  <code>Sequence</code> per song at start-up and, on every call, switches sequence, changes tempo, starts or stops only if needed.
+  Each stage plays song <code>(stage − 1) mod 5</code>, faster (up to +25%) as the ball speeds up.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2>11. Stages, power-ups and backgrounds</h2>
+<ul>
+  <li><b>Stages</b> are text maps: <code>#</code> normal brick, <code>2</code>/<code>3</code> needs that many hits, <code>X</code> steel,
+  <code>.</code> empty. Stages 1–3 are hand-made (classic, steel, reinforced). From stage 4 they're generated with a
+  <code>Random</code> seeded by the stage number (same stage, same layout), mirrored left-right, harder as the stage grows, and
+  rejected unless there are enough breakable bricks and all of them are reachable (a flood fill from the open rows).</li>
+  <li><b>Power-ups</b> are hidden by <code>Stage.withBonuses</code>, also seeded per stage: 0–1 laser (L), 1–2 sticky (S), 1 multi-ball
+  (M) and 1–2 longer paddle (E), in random breakable bricks. Breaking such a brick drops a capsule; the paddle catches it.
+  SPACE while playing calls <code>GameLogic.action</code>: release stuck balls first, otherwise fire the laser (one pair of bullets
+  at a time). Losing a life removes the power and any falling capsules.</li>
+  <li><b>Backgrounds</b>: London, Paris, Rome, Barcelona, Sydney, New York, one per stage in turn, drawn under a light dark layer so
+  the bricks stand out.</li>
+  <li><b>Back doors for testing</b>: Ctrl + W + L + T skips to the next stage; Ctrl + W + L + D shows or hides the hidden power-ups.
+  Both live in <code>World.update</code> and only react to a fresh press (not keyboard auto-repeat).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 class="page-break">12. Testing</h2>
+<p>Because the core is pure, almost everything is tested without a window, a timer or a sound card: build a value, call a
+function, check the result. Suites in <code>src/test/scala/wall</code>:</p>
+<table>
+  <tr><th>Suite</th><th>What it checks</th></tr>
+  <tr><td>GameLogicSuite</td><td>Physics: walls, paddle angles, brick hits, tough and steel bricks, corners, idle-bounce nudging, losing a life,
+  game over; and that stages 1–12, 27 and 36 can always be cleared by a simple robot player (up to 1.5 million frames).</td></tr>
+  <tr><td>PowerUpSuite</td><td>Power-up counts per stage, capsules dropping/caught/missed, one power at a time, multi-ball and its
+  limit, sticky catch and release, laser fire and hits, the longer paddle, and stages 1–6 cleared with their real power-ups.</td></tr>
+  <tr><td>WorldSuite</td><td>The Elm update: menus, launching via the random-angle effect, pause, music on/off and tempo, key
+  redefinition and saving, next stage, both back doors.</td></tr>
+  <tr><td>RendererSuite</td><td>The view: HUD, lives, cracks and rivets on bricks, stage and city texts, the background picture,
+  revealed power-ups.</td></tr>
+  <tr><td>StageSuite</td><td>Generated stages are playable and deterministic (stages 4–200).</td></tr>
+  <tr><td>SongsSuite</td><td>Five different songs, notes inside the loop, valid MIDI values, one song per stage in turn.</td></tr>
+  <tr><td>BackgroundsSuite</td><td>Six cities in order, each with its 400×300 picture.</td></tr>
+</table>
+<p>What isn't unit tested is the thin shell (Swing, the sound card, the MIDI synthesizer). It was checked by running it: rendered
+frames saved as PNG, and the MIDI sequencer opened and switched between songs without playing.</p>
+
+<!-- ============================================================ -->
+<h2>13. How to extend: a worked example</h2>
+<p>Adding a new power-up, say <b>Slow</b> (balls back to the starting speed), touches each layer once:</p>
+<ol>
+  <li><b>Model</b>: add <code>case object Slow extends PowerUp</code> (instant, like MultiBall) and add it to <code>PowerUp.all</code>.</li>
+  <li><b>Compile</b>: the compiler now lists every non-exhaustive <code>match</code> on <code>PowerUp</code>; those are the places to update.</li>
+  <li><b>GameLogic</b>: in <code>collect</code>, handle <code>Slow</code>: cancel the current power, then set every ball's speed to
+  <code>Ball.StartSpeed</code>.</li>
+  <li><b>Stage</b>: add <code>(PowerUp.Slow, 0, 1)</code> to <code>Bonuses</code>.</li>
+  <li><b>Renderer</b>: give it a colour and letter in <code>look</code>.</li>
+  <li><b>Tests</b>: a capsule caught slows the balls; the per-stage counts test picks up the new entry by itself.</li>
+</ol>
+<p>Nothing in the runtime changes: it never knew about power-ups. That's the point of the architecture: new rules go into pure
+code, where they're easy to test, and the impure edge stays small and stable.</p>
+
+<!-- ============================================================ -->
+<h2 class="page-break">14. Native build (GraalVM, macOS)</h2>
+<p>Besides <code>sbt run</code> on the JVM, the game can be compiled ahead of time into a native macOS executable with
+<b>GraalVM native-image</b>, and packaged as <code>Wall.app</code>. It starts instantly and needs no Java installed. GraalVM
+support for Swing/AWT on macOS is <b>experimental</b>: it works for this game with the workarounds below, but it isn't as clean
+as on Linux, where the result is a single file.</p>
+
+<h3>How native-image works</h3>
+<p>native-image starts from <code>main</code>, finds every class and method the program can reach, compiles them to machine code and
+puts them with a pre-built heap in one executable. It's a <i>closed world</i>: what it can't see at build time doesn't exist at
+run time. Code the JDK loads dynamically (reflection, JNI calls from C into Java, resources, service providers used by Swing,
+javax.sound and MIDI) must be declared. The <b>tracing agent</b> records it: the game runs once on a normal JVM with the agent
+attached, and everything dynamic it uses is written to <code>native/config/reachability-metadata.json</code>.</p>
+
+<div class="figure">
+<svg width="660" height="150" viewBox="0 0 660 150">
+  <defs><marker id="h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1d2430"/></marker></defs>
+  <g font-size="10.5">
+    <rect x="5" y="10" width="110" height="44" rx="6" fill="#eaf0fb" stroke="#3d66b8"/><text x="60" y="29" text-anchor="middle" font-weight="700">sbt package</text><text x="60" y="45" text-anchor="middle" fill="#5a6577">game jar + deps</text>
+    <rect x="150" y="10" width="140" height="44" rx="6" fill="#fdf0e4" stroke="#c77a2c"/><text x="220" y="29" text-anchor="middle" font-weight="700">trace.sh</text><text x="220" y="45" text-anchor="middle" fill="#5a6577">play on JVM + agent</text>
+    <rect x="325" y="10" width="140" height="44" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="395" y="29" text-anchor="middle" font-weight="700">build.sh</text><text x="395" y="45" text-anchor="middle" fill="#5a6577">native-image (~30 s)</text>
+    <rect x="500" y="10" width="150" height="44" rx="6" fill="#e8f3ea" stroke="#3f8f55"/><text x="575" y="29" text-anchor="middle" font-weight="700">app.sh</text><text x="575" y="45" text-anchor="middle" fill="#5a6577">Wall.app bundle</text>
+    <path d="M115,32 L146,32" stroke="#1d2430" marker-end="url(#h)"/><path d="M290,32 L321,32" stroke="#1d2430" marker-end="url(#h)"/><path d="M465,32 L496,32" stroke="#1d2430" marker-end="url(#h)"/>
+    <rect x="150" y="90" width="140" height="40" rx="6" fill="#fff" stroke="#8a94a3" stroke-dasharray="4 3"/><text x="220" y="108" text-anchor="middle">native/config/</text><text x="220" y="122" text-anchor="middle" fill="#5a6577">reachability-metadata.json</text>
+    <path d="M220,54 L220,86" stroke="#1d2430" marker-end="url(#h)"/><path d="M290,110 C340,110 380,90 390,58" stroke="#1d2430" fill="none" marker-end="url(#h)"/>
+    <text x="355" y="128" fill="#5a6577">read at build time</text>
+  </g>
+</svg>
+<div class="caption">Figure 9. The native pipeline. The trace step is only needed again when the game starts using new dynamic JDK features.</div>
+</div>
+
+<h3>Files</h3>
+<table>
+  <tr><th style="width:24%">File</th><th>Role</th></tr>
+  <tr><td><code>native/env.sh</code></td><td>Shared settings: where Liberica NIK is (BellSoft's GraalVM build with AWT/Swing support, installed with sdkman but not the default Java), the runtime classpath (game jar, scala-library, scala-swing, cats).</td></tr>
+  <tr><td><code>native/trace.sh</code></td><td>Runs the game on the JVM with the tracing agent; merges what's used into <code>native/config</code>. Play through everything: launch, bricks, power-ups, pause, music, key redefinition.</td></tr>
+  <tr><td><code>native/build.sh</code></td><td>Runs native-image with the config and the background PNGs as resources, producing <code>target/native/wall</code>; copies the six JDK libraries next to it.</td></tr>
+  <tr><td><code>native/app.sh</code></td><td>Builds <code>target/native/Wall.app</code>: binary + libraries in <code>Contents/MacOS</code>, <code>Info.plist</code>, icon, ad-hoc code signature.</td></tr>
+  <tr><td><code>native/Icon.scala</code></td><td>Draws the app icon (bricks, ball, paddle) with Java2D; <code>iconutil</code> turns it into <code>Wall.icns</code>.</td></tr>
+</table>
+
+<h3>macOS workarounds</h3>
+<table>
+  <tr><th style="width:26%">Problem</th><th>Cause</th><th style="width:30%">Workaround</th></tr>
+  <tr><td><code>UnsatisfiedLinkError: libawt_lwawt.dylib</code> at start-up</td><td>AWT's native code is compiled into the binary, but the JDK still loads its libraries by name, and <code>libawt</code> links against <code>libjvm</code>. On Linux/Windows GraalVM generates a stand-in <code>libjvm</code>; on macOS it doesn't.</td><td>Ship the six JDK libraries the game opens (<code>awt</code>, <code>awt_lwawt</code>, <code>java</code>, <code>jsound</code>, <code>osxapp</code>, <code>jvm</code>) next to the binary.</td></tr>
+  <tr><td>Swing thread dies: <code>JNI_OnLoad_osxui</code> missing</td><td>Swing's macOS look (Aqua) needs <code>libosxui</code> statically linked, which it isn't.</td><td>Use Swing's cross-platform look: <code>swing.defaultlaf</code> = Metal. The game paints everything itself, so nothing changes visually.</td></tr>
+  <tr><td><code>Symbol not found: HBCreateFace</code> when drawing text</td><td>JDK 25 calls the HarfBuzz text shaper through the foreign-function API, whose symbol lookup fails inside a native binary.</td><td><code>sun.font.layout.ffm=false</code>: the older JNI route.</td></tr>
+</table>
+<p>The two system properties are set by <code>Main.main</code> before it starts Swing, only when running as a native image
+(<code>org.graalvm.nativeimage.imagecode</code> is set) and only if not already given with <code>-D</code>. So the binary and
+<code>Wall.app</code> start directly, with no launcher script, and the JVM build keeps the normal macOS look.</p>
+<div class="note">
+<b>Known rough edges.</b> At start-up macOS prints about 70 "Class … is implemented in both" warnings: the Objective-C classes
+of AWT exist both in the binary and in the copied libraries. The game, sound and music work, but this is the experimental
+part. The bundle is about 75 MB (the 56 MB binary plus the six JDK libraries it opens; <code>libjvm</code> alone is 19 MB) and is ad-hoc signed, so on another Mac Gatekeeper blocks
+it unless it's signed and notarised with an Apple Developer ID. The plain JVM build (<code>sbt run</code>) or a
+<code>jpackage</code> app remain the dependable options.
+</div>
+
+<h3>Why the architecture helps here</h3>
+<p>None of the workarounds touch the game code. Everything native-image struggles with (Swing, fonts, sound, MIDI, preferences)
+lives in the thin imperative shell; the pure core (rules, view, music as data) is ordinary Scala that compiles ahead of time
+without any configuration.</p>
+
+</body>
+</html>

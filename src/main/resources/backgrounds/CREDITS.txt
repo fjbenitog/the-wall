@@ -1,0 +1,25 @@
+City backgrounds
+================
+
+The six city pictures in this folder are 16-bit style versions (cropped, shrunk to 400x300, reduced to
+64 colours with dithering by tools/PixelArt.scala) of these photos from Wikimedia Commons. Each picture
+is shared under the same licence as its photo.
+
+london.png     "Palace of Westminster at sunset" by lorentey, CC BY 2.0
+               https://commons.wikimedia.org/wiki/File:Palace_of_Westminster_at_sunset.jpg
+paris.png      "Eiffel tower from trocadero" by NonOmnisMoriar, CC BY-SA 3.0
+               https://commons.wikimedia.org/wiki/File:Eiffel_tower_from_trocadero.jpg
+rome.png       "Colosseum Roma 2009" by Urse Ovidiu, public domain
+               https://commons.wikimedia.org/wiki/File:Colosseum_Roma_2009.jpg
+barcelona.png  "Barcelona - Plaça de Gaudí - View SW on La Sagrada Família - Nativity façade VII"
+               by Txllxt TxllxT, CC BY-SA 4.0
+               https://commons.wikimedia.org/wiki/File:Barcelona_-_Pla%C3%A7a_de_Gaud%C3%AD_-_View_SW_on_La_Sagrada_Fam%C3%ADlia_-_Nativity_fa%C3%A7ade_VII.jpg
+sydney.png     "Sydney Opera House and Harbour Bridge Dusk (3) 2019-06-21" by Benh LIEU SONG (Flickr), CC BY-SA 4.0
+               https://commons.wikimedia.org/wiki/File:Sydney_Opera_House_and_Harbour_Bridge_Dusk_(3)_2019-06-21.jpg
+newyork.png    "Empire Freedom Liberty" by Phil Dolby, CC BY 2.0
+               https://commons.wikimedia.org/wiki/File:Empire_Freedom_Liberty_(19171048901).jpg
+
+Licences:
+  CC BY 2.0     https://creativecommons.org/licenses/by/2.0/
+  CC BY-SA 3.0  https://creativecommons.org/licenses/by-sa/3.0/
+  CC BY-SA 4.0  https://creativecommons.org/licenses/by-sa/4.0/

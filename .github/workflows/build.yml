@@ -1,0 +1,104 @@
+# Tests, then builds the downloads for Linux, Windows and macOS. Every run keeps them as workflow artifacts;
+# pushing a tag like v1.0.0 also publishes them as a GitHub release that anyone can download.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # to publish releases
+
+env:
+  # jpackage wants numbers only (and on macOS the first can't be 0): the tag's version, or 1.0.0 for test builds.
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: sbt -batch test
+
+  # The dependable downloads: the game with its own trimmed Java inside (jpackage).
+  installer:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: packaging/jpackage.sh "${VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: target/dist/*
+
+  # Native binaries with GraalVM: instant start, but experimental (traced on macOS only, see docs section 14).
+  # A failure here doesn't stop the release.
+  native:
+    needs: test
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: liberica
+          java-version: 25
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          cache: sbt
+      - uses: sbt/setup-sbt@v1
+      - run: native/build.sh
+      - run: native/package.sh "${VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ runner.os }}
+          path: target/dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [installer, native]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body: |
+            Download the one for your system:
+            - **Windows**: `the-wall-…-windows-x64.zip`, unzip and run `The Wall.exe` (or the `.msi` installer if there is one).
+            - **macOS** (Apple Silicon): `the-wall-…-macos-arm64.dmg`. It isn't signed by Apple: the first time, right-click the app and choose Open.
+            - **Linux**: `the-wall_…_amd64.deb` (Debian, Ubuntu), or `the-wall-…-linux-x64.tar.gz` and run `the-wall/bin/the-wall`.
+
+            The `native-experimental` files are native builds that start instantly, but are still experimental.
