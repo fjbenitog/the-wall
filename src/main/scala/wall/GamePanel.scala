@@ -42,7 +42,7 @@ final class GamePanel(initial: World) extends Panel {
   }
 
   private def dispatch(event: Event): Unit = {
-    val (next, effects) = World.update(world, event)
+    val (next, effects) = World.update(event).run(world).value
     world = next
     effects.distinct.foreach(perform)
     music.play(World.music(world))

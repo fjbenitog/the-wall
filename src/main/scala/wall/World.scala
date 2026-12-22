@@ -1,5 +1,7 @@
 package wall
 
+import cats.data.State
+
 import scala.swing.event.Key
 
 /** Everything that can happen to the program (Elm's Msg). The runtime turns Swing events and clock ticks into these. */
@@ -31,12 +33,17 @@ final case class World(game: Game, bindings: KeyBindings, held: Set[Key.Value], 
   def input: GameLogic.Input = GameLogic.Input(held(bindings.left), held(bindings.right))
 }
 
-/** The pure update function: (World, Event) => (World, effects). All rules of the program live here and below. */
+/**
+ * The pure update function: each Event is a State step on the World that yields the effects to perform.
+ * All rules of the program live here and below.
+ */
 object World {
 
   def init(bindings: KeyBindings): World = World(Game.title, bindings, Set.empty, musicOn = true)
 
-  def update(world: World, event: Event): (World, List[Effect]) = event match {
+  def update(event: Event): State[World, List[Effect]] = State(handle(_, event))
+
+  private def handle(world: World, event: Event): (World, List[Effect]) = event match {
     case Event.Tick          => withGame(world)(GameLogic.step(world.game, world.input))
     case Event.KeyDown(key)  => keyDown(world.copy(held = world.held + key), key, repeated = world.held(key))
     case Event.KeyUp(key)    => (world.copy(held = world.held - key), Nil)

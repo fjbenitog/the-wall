@@ -1,5 +1,7 @@
 package wall
 
+import cats.syntax.all._
+
 import scala.swing.event.Key
 
 import wall.Event._
@@ -10,10 +12,7 @@ class WorldSuite extends munit.FunSuite {
 
   /** Runs events one after another, like the runtime does, keeping every effect. */
   private def run(world: World, events: Event*): (World, List[Effect]) =
-    events.foldLeft((world, List.empty[Effect])) { case ((current, effects), event) =>
-      val (next, more) = World.update(current, event)
-      (next, effects ++ more)
-    }
+    events.toList.flatTraverse(World.update).run(world).value
 
   /** A key pressed and released, like a real keyboard sends it. */
   private def tap(key: Key.Value): List[Event] = List(KeyDown(key), KeyUp(key))
@@ -62,7 +61,7 @@ class WorldSuite extends munit.FunSuite {
     val playing = World.init(KeyBindings.Default).copy(game =
       Game.newGame.copy(phase = Phase.Playing, balls = List(Ball(3, 400, -3, -2, 3, 400))) // below the wall
     )
-    assertEquals(World.update(playing, Tick)._2, List(Effect.Play(Sfx.WallHit)))
+    assertEquals(World.update(Tick).runA(playing).value, List(Effect.Play(Sfx.WallHit)))
   }
 
   test("redefining keys: LEFT then RIGHT, saved and used for moving") {

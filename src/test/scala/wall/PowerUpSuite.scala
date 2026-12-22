@@ -230,7 +230,7 @@ class PowerUpSuite extends munit.FunSuite {
 
   test("SPACE while playing reaches the game: the laser fires") {
     val world = World.init(KeyBindings.Default).copy(game = playing().copy(power = Some(PowerUp.Laser)))
-    val (fired, effects) = World.update(world, Event.KeyDown(Key.Space))
+    val (fired, effects) = World.update(Event.KeyDown(Key.Space)).run(world).value
     assertEquals(fired.game.bullets.size, 2)
     assertEquals(effects, List(Effect.Play(Sfx.Laser)))
   }
