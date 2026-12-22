@@ -276,6 +276,22 @@ final case class Game(
   /** Only breakable bricks count: a stage is cleared when just unbreakable ones are left. */
   def cleared: Boolean = bricks.forall(_.isUnbreakable)
 
+  /** What one hit (from a ball or a bullet) does to the brick at `index`, and its sound. A broken brick drops its power-up. */
+  def hitBrick(index: Int): (Game, Sfx) = {
+    val brick = bricks(index)
+    brick.hit match {
+      case None =>
+        val broken = copy(
+          bricks = bricks.patch(index, Nil, 1),
+          score = score + brick.points,
+          capsules = capsules ++ brick.bonus.map(Capsule(_, brick.centerX, brick.centerY))
+        )
+        (broken, Sfx.BrickHit)
+      case Some(same) if same.isUnbreakable => (this, Sfx.Clank)
+      case Some(damaged)                    => (copy(bricks = bricks.updated(index, damaged)), Sfx.Crack)
+    }
+  }
+
   /** Back to serving: a normal paddle with one ball on it, no power-up, nothing falling or flying. */
   def serving: Game = {
     val normal = paddle.resized(Paddle.Width).stopped
