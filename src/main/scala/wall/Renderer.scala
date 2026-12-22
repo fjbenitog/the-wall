@@ -32,9 +32,10 @@ object Renderer {
   private val panel: Shape = RoundRect(80, 150, Board.Width - 160, 300, 30, Solid(new Color(0, 0, 0, 170)))
 
   /** Elm's view: what the screen looks like for this world, as shapes drawn back to front. */
-  def view(world: World): List[Shape] = scene(world.game, world.bindings, world.showBonuses) ++ musicOff(world)
+  def view(world: World): List[Shape] = scene(world.game, world.showBonuses) ++ overlay(world) ++ musicOff(world)
 
-  private def scene(game: Game, keys: KeyBindings, showBonuses: Boolean): List[Shape] =
+  /** The game itself; on the menus, the fresh game waiting behind them. */
+  private def scene(game: Game, showBonuses: Boolean): List[Shape] =
     background(game) ++
       hud(game) ++
       game.bricks.toList.flatMap(brick) ++
@@ -42,8 +43,7 @@ object Renderer {
       player(game) ++
       game.capsules.flatMap(capsule) ++
       game.bullets.map(bullet) ++
-      visibleBalls(game) ++
-      overlay(game, keys)
+      visibleBalls(game)
 
   /** The stage's city, dimmed a little so the bricks, ball and paddle stand out against it. */
   private def background(game: Game): List[Shape] = {
@@ -280,17 +280,33 @@ object Renderer {
     )
   }
 
-  private def overlay(game: Game, keys: KeyBindings): List[Shape] = game.phase match {
-    case Phase.Title =>
-      List(
-        panel,
-        CenteredText("THE WALL", 230, BigFont, Gold),
-        CenteredText("Press SPACE to start", 300, TextFont, Color.WHITE),
-        CenteredText("Press K to redefine keys", 335, TextFont, Color.WHITE),
-        CenteredText(controlsLine(keys), 390, SmallFont, Faint),
-        CenteredText(s"You have ${Game.StartLives} lives. Don't let the ball fall!", 420, SmallFont, Faint),
-        CenteredText("City pictures based on Wikimedia Commons photos, see CREDITS.txt", 590, SmallFont, Faint)
-      )
+  /** Texts over the scene: the menu on a menu screen, or what the player can do in this phase of the game. */
+  private def overlay(world: World): List[Shape] = world.screen match {
+    case Screen.Title                     => titleMenu(world.bindings)
+    case Screen.RedefineKeys(left, error) => redefineMenu(left, error)
+    case Screen.InGame                    => gameOverlay(world.game)
+  }
+
+  private def titleMenu(keys: KeyBindings): List[Shape] =
+    List(
+      panel,
+      CenteredText("THE WALL", 230, BigFont, Gold),
+      CenteredText("Press SPACE to start", 300, TextFont, Color.WHITE),
+      CenteredText("Press K to redefine keys", 335, TextFont, Color.WHITE),
+      CenteredText(controlsLine(keys), 390, SmallFont, Faint),
+      CenteredText(s"You have ${Game.StartLives} lives. Don't let the ball fall!", 420, SmallFont, Faint),
+      CenteredText("City pictures based on Wikimedia Commons photos, see CREDITS.txt", 590, SmallFont, Faint)
+    )
+
+  private def redefineMenu(left: Option[scala.swing.event.Key.Value], error: Option[String]): List[Shape] =
+    List(
+      panel,
+      CenteredText("REDEFINE KEYS", 220, BigFont, Gold),
+      CenteredText(redefinePrompt(left), 290, TextFont, Color.WHITE),
+      CenteredText("ESC to cancel", 380, SmallFont, Faint)
+    ) ++ error.map(CenteredText(_, 330, SmallFont, new Color(255, 120, 120)))
+
+  private def gameOverlay(game: Game): List[Shape] = game.phase match {
     case Phase.Serve =>
       List(
         CenteredText(s"STAGE ${game.stage} - ${Backgrounds.forStage(game.stage).name.toUpperCase}", 395, TextFont, Gold),
@@ -316,13 +332,6 @@ object Renderer {
         CenteredText(s"Score: ${game.score}", 310, TextFont, Color.WHITE),
         CenteredText(s"SPACE for stage ${game.stage + 1}", 360, TextFont, Color.WHITE)
       )
-    case Phase.RedefineKeys(left, error) =>
-      List(
-        panel,
-        CenteredText("REDEFINE KEYS", 220, BigFont, Gold),
-        CenteredText(redefinePrompt(left), 290, TextFont, Color.WHITE),
-        CenteredText("ESC to cancel", 380, SmallFont, Faint)
-      ) ++ error.map(CenteredText(_, 330, SmallFont, new Color(255, 120, 120)))
     case Phase.Playing | Phase.LifeLost(_) =>
       Nil
   }

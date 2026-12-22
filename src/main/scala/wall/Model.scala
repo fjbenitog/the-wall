@@ -9,7 +9,6 @@ object Board {
 
 sealed trait Phase
 object Phase {
-  case object Title    extends Phase
   case object Serve    extends Phase // ball resting on the paddle, waiting for launch
   case object Playing  extends Phase
   case object Paused   extends Phase
@@ -30,9 +29,6 @@ object Phase {
 
   /** Every breakable brick is gone; SPACE starts the next stage. */
   case object StageCleared extends Phase
-
-  /** Key redefinition screen. `left` is set once the first key has been chosen. */
-  final case class RedefineKeys(left: Option[scala.swing.event.Key.Value], error: Option[String]) extends Phase
 }
 
 /** Sound effects the game logic asks for. The logic only names them; the shell plays them. */
@@ -303,8 +299,6 @@ object Game {
   val StartLives: Int = 4
 
   val newGame: Game = startStage(Game(Phase.Serve, Paddle.centered, Nil, Vector.empty, StartLives, 0, 0), 1)
-
-  val title: Game = newGame.copy(phase = Phase.Title)
 
   /** Next stage: new wall, paddle back in the middle, ball on it. Score and lives carry on. */
   def nextStage(game: Game): Game = startStage(game, game.stage + 1)

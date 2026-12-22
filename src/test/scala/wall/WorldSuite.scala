@@ -19,6 +19,11 @@ class WorldSuite extends munit.FunSuite {
 
   private def phase(world: World, events: Event*): Phase = run(world, events: _*)._1.game.phase
 
+  private def screen(world: World, events: Event*): Screen = run(world, events: _*)._1.screen
+
+  /** A world in the middle of this game. */
+  private def playingWith(game: Game): World = title.copy(screen = Screen.InGame, game = game)
+
   test("SPACE on the title starts a new game, waiting to serve") {
     assertEquals(phase(title, KeyDown(Key.Space)), Phase.Serve)
   }
@@ -36,7 +41,11 @@ class WorldSuite extends munit.FunSuite {
   }
 
   test("a late launch angle is ignored if we're no longer serving") {
-    assertEquals(phase(title, Launch(0)), Phase.Title)
+    assertEquals(run(title, Launch(0))._1, title)
+  }
+
+  test("the game behind the menu stays still: ticks and movement keys do nothing there") {
+    assertEquals(run(title, KeyDown(Key.Right), Tick, Tick)._1.game, title.game)
   }
 
   test("P pauses and resumes") {
@@ -46,7 +55,7 @@ class WorldSuite extends munit.FunSuite {
   }
 
   test("ESC goes back to the title from anywhere") {
-    assertEquals(phase(title, KeyDown(Key.Space), Launch(0), KeyDown(Key.Escape)), Phase.Title)
+    assertEquals(screen(title, KeyDown(Key.Space), Launch(0), KeyDown(Key.Escape)), Screen.Title)
   }
 
   test("holding the right key moves the paddle on each tick, releasing it stops") {
@@ -58,16 +67,14 @@ class WorldSuite extends munit.FunSuite {
   }
 
   test("tick sounds come out as Play effects") {
-    val playing = World.init(KeyBindings.Default).copy(game =
-      Game.newGame.copy(phase = Phase.Playing, balls = List(Ball(3, 400, -3, -2, 3, 400))) // below the wall
-    )
+    val playing = playingWith(Game.newGame.copy(phase = Phase.Playing, balls = List(Ball(3, 400, -3, -2, 3, 400)))) // below the wall
     assertEquals(World.update(Tick).runA(playing).value, List(Effect.Play(Sfx.WallHit)))
   }
 
   test("redefining keys: LEFT then RIGHT, saved and used for moving") {
     val (world, effects) = run(title, tap(Key.K) ++ tap(Key.A) ++ tap(Key.D): _*)
     assertEquals(world.bindings, KeyBindings(Key.A, Key.D))
-    assertEquals(world.game.phase, Phase.Title)
+    assertEquals(world.screen, Screen.Title)
     assertEquals(effects, List(Effect.SaveKeys(KeyBindings(Key.A, Key.D))))
 
     val serving = run(world, tap(Key.Space): _*)._1
@@ -77,19 +84,19 @@ class WorldSuite extends munit.FunSuite {
 
   test("redefining keys: reserved and repeated keys show an error") {
     assertEquals(
-      phase(title, KeyDown(Key.K), KeyDown(Key.Space)),
-      Phase.RedefineKeys(None, Some("Space is reserved, choose another key"))
+      screen(title, KeyDown(Key.K), KeyDown(Key.Space)),
+      Screen.RedefineKeys(None, Some("Space is reserved, choose another key"))
     )
     assertEquals(
-      phase(title, KeyDown(Key.K), KeyDown(Key.A), KeyDown(Key.A)),
-      Phase.RedefineKeys(Some(Key.A), Some("RIGHT must be different from LEFT"))
+      screen(title, KeyDown(Key.K), KeyDown(Key.A), KeyDown(Key.A)),
+      Screen.RedefineKeys(Some(Key.A), Some("RIGHT must be different from LEFT"))
     )
   }
 
   test("redefining keys: ESC cancels and keeps the old keys") {
     val (world, effects) = run(title, KeyDown(Key.K), KeyDown(Key.A), KeyDown(Key.Escape))
     assertEquals(world.bindings, KeyBindings.Default)
-    assertEquals(world.game.phase, Phase.Title)
+    assertEquals(world.screen, Screen.Title)
     assertEquals(effects, Nil)
   }
 
@@ -119,13 +126,13 @@ class WorldSuite extends munit.FunSuite {
 
   test("M can't be used as a movement key") {
     assertEquals(
-      phase(title, KeyDown(Key.K), KeyDown(Key.M)),
-      Phase.RedefineKeys(None, Some("M is reserved, choose another key"))
+      screen(title, KeyDown(Key.K), KeyDown(Key.M)),
+      Screen.RedefineKeys(None, Some("M is reserved, choose another key"))
     )
   }
 
   test("SPACE after clearing a stage starts the next one, keeping score and lives") {
-    val cleared = title.copy(game = Game.newGame.copy(phase = Phase.StageCleared, score = 1234, lives = 1))
+    val cleared = playingWith(Game.newGame.copy(phase = Phase.StageCleared, score = 1234, lives = 1))
     val next    = run(cleared, KeyDown(Key.Space))._1.game
     assertEquals(next.stage, 2)
     assertEquals(next.phase, Phase.Serve)
@@ -135,7 +142,7 @@ class WorldSuite extends munit.FunSuite {
   }
 
   test("a new game always starts at stage 1") {
-    val over = title.copy(game = Game.newGame.copy(phase = Phase.GameOver, stage = 7))
+    val over = playingWith(Game.newGame.copy(phase = Phase.GameOver, stage = 7))
     assertEquals(run(over, KeyDown(Key.Space))._1.game.stage, 1)
   }
 
@@ -182,12 +189,12 @@ class WorldSuite extends munit.FunSuite {
   }
 
   test("back door: does nothing on the title screen") {
-    assertEquals(run(title, skipCombo: _*)._1.game, Game.title)
+    assertEquals(run(title, skipCombo: _*)._1, title.copy(held = skipCombo.collect { case KeyDown(key) => key }.toSet))
   }
 
   test("music: each stage plays its own song, cycling through all of them") {
     def songAt(stage: Int): Music =
-      World.music(title.copy(game = Game.newGame.copy(stage = stage)))
+      World.music(playingWith(Game.newGame.copy(stage = stage)))
     val songs = (1 to Songs.all.size).map(songAt)
     assertEquals(songs.collect { case Music.Playing(song, _) => song }, (0 until Songs.all.size).toVector)
     assertEquals(songAt(Songs.all.size + 1), songAt(1))

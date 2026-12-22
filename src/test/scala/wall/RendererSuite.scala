@@ -8,7 +8,7 @@ class RendererSuite extends munit.FunSuite {
 
   private val keys = KeyBindings(Key.A, Key.D)
 
-  private def scene(game: Game, keys: KeyBindings): List[Shape] = Renderer.view(World.init(keys).copy(game = game))
+  private def scene(game: Game, keys: KeyBindings): List[Shape] = Renderer.view(World.init(keys).copy(screen = Screen.InGame, game = game))
 
   private def texts(shapes: List[Shape]): List[String] =
     shapes.collect {
@@ -21,7 +21,7 @@ class RendererSuite extends munit.FunSuite {
   private def roundRects(shapes: List[Shape]): Int = shapes.count(_.isInstanceOf[RoundRect])
 
   test("title screen shows the current movement keys") {
-    assert(texts(scene(Game.title, keys)).exists(_.contains("Move: A / D")))
+    assert(texts(Renderer.view(World.init(keys))).exists(_.contains("Move: A / D")))
   }
 
   test("HUD shows the score with leading zeros") {
@@ -77,8 +77,8 @@ class RendererSuite extends munit.FunSuite {
   }
 
   test("redefine screen shows the error when there is one") {
-    val game = Game.title.copy(phase = Phase.RedefineKeys(Some(Key.A), Some("RIGHT must be different from LEFT")))
-    val shown = texts(scene(game, keys))
+    val world = World.init(keys).copy(screen = Screen.RedefineKeys(Some(Key.A), Some("RIGHT must be different from LEFT")))
+    val shown = texts(Renderer.view(world))
     assert(shown.contains("LEFT = A.  Now press the key for RIGHT"))
     assert(shown.contains("RIGHT must be different from LEFT"))
   }

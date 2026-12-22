@@ -26,11 +26,35 @@ object Effect {
 }
 
 /**
- * The whole program state (Elm's Model): the game, the chosen keys, the keys being held down right now,
- * whether the background music is on, and whether the hidden power-ups are shown (a back door for testing).
+ * Which screen the program shows: one of the menus, or a game. What's going on inside a game (serving,
+ * paused, game over...) is the game's own Phase.
  */
-final case class World(game: Game, bindings: KeyBindings, held: Set[Key.Value], musicOn: Boolean, showBonuses: Boolean = false) {
+sealed trait Screen
+object Screen {
+  case object Title extends Screen
+
+  /** Key redefinition. `left` is set once the first key has been chosen; `error` explains a refused key. */
+  final case class RedefineKeys(left: Option[Key.Value], error: Option[String]) extends Screen
+
+  case object InGame extends Screen
+}
+
+/**
+ * The whole program state (Elm's Model): the screen shown, the game (on the menus, a fresh one shown behind
+ * them), the chosen keys, the keys held down right now, whether the background music is on, and whether the
+ * hidden power-ups are shown (a back door for testing).
+ */
+final case class World(
+    screen: Screen,
+    game: Game,
+    bindings: KeyBindings,
+    held: Set[Key.Value],
+    musicOn: Boolean,
+    showBonuses: Boolean = false
+) {
   def input: GameLogic.Input = GameLogic.Input(held(bindings.left), held(bindings.right))
+
+  def inGame: Boolean = screen == Screen.InGame
 }
 
 /**
@@ -39,15 +63,16 @@ final case class World(game: Game, bindings: KeyBindings, held: Set[Key.Value], 
  */
 object World {
 
-  def init(bindings: KeyBindings): World = World(Game.title, bindings, Set.empty, musicOn = true)
+  def init(bindings: KeyBindings): World = World(Screen.Title, Game.newGame, bindings, Set.empty, musicOn = true)
 
   def update(event: Event): State[World, List[Effect]] = State(handle(_, event))
 
   private def handle(world: World, event: Event): (World, List[Effect]) = event match {
-    case Event.Tick          => withGame(world)(GameLogic.step(world.game, world.input))
-    case Event.KeyDown(key)  => keyDown(world.copy(held = world.held + key), key, repeated = world.held(key))
-    case Event.KeyUp(key)    => (world.copy(held = world.held - key), Nil)
-    case Event.Launch(angle) => launch(world, angle)
+    case Event.Tick if world.inGame => withGame(world)(GameLogic.step(world.game, world.input))
+    case Event.Tick                 => (world, Nil)
+    case Event.KeyDown(key)         => keyDown(world.copy(held = world.held + key), key, repeated = world.held(key))
+    case Event.KeyUp(key)           => (world.copy(held = world.held - key), Nil)
+    case Event.Launch(angle)        => launch(world, angle)
   }
 
   /** Puts a GameLogic result back in the world, turning its sounds into Play effects. */
@@ -57,19 +82,29 @@ object World {
   }
 
   private def launch(world: World, angle: Double): (World, List[Effect]) =
-    if (world.game.phase == Phase.Serve) withGame(world)(GameLogic.launch(world.game, angle))
+    if (world.inGame && world.game.phase == Phase.Serve) withGame(world)(GameLogic.launch(world.game, angle))
     else (world, Nil)
 
-  /**
-   * Movement keys only change `held` (read on the next tick); every other key is a command. `repeated` is
-   * true when the key was already held: the keyboard's auto-repeat, not a new press.
-   */
-  private def keyDown(world: World, key: Key.Value, repeated: Boolean): (World, List[Effect]) = world.game.phase match {
-    case Phase.RedefineKeys(left, _)                    => redefine(world, left, key)
-    case phase if !repeated && skipsStage(world, phase) => show(world, Game.nextStage(world.game))
+  /** `repeated` is true when the key was already held: the keyboard's auto-repeat, not a new press. */
+  private def keyDown(world: World, key: Key.Value, repeated: Boolean): (World, List[Effect]) = world.screen match {
+    case Screen.Title                 => onTitle(world, key)
+    case Screen.RedefineKeys(left, _) => redefine(world, left, key)
+    case Screen.InGame                => inGame(world, key, repeated)
+  }
+
+  private def onTitle(world: World, key: Key.Value): (World, List[Effect]) = key match {
+    case Key.Space => startGame(world)
+    case Key.K     => redefining(world, None, None)
+    case Key.M     => toggleMusic(world)
+    case _         => (world, Nil)
+  }
+
+  /** Movement keys only change `held` (read on the next tick); every other key is a command. */
+  private def inGame(world: World, key: Key.Value, repeated: Boolean): (World, List[Effect]) = world.game.phase match {
+    case phase if !repeated && skipsStage(world, phase)     => show(world, Game.nextStage(world.game))
     case phase if !repeated && revealsBonuses(world, phase) => (world.copy(showBonuses = !world.showBonuses), Nil)
-    case _ if isMovement(world, key)                    => (world, Nil)
-    case phase                                          => command(world, phase, key)
+    case _ if isMovement(world, key)                        => (world, Nil)
+    case phase                                              => command(world, phase, key)
   }
 
   /**
@@ -78,7 +113,7 @@ object World {
    */
   private val SkipStageKeys: Set[Key.Value] = Set(Key.Control, Key.W, Key.L, Key.T)
 
-  private def skipsStage(world: World, phase: Phase): Boolean = inGame(phase) && SkipStageKeys.subsetOf(world.held)
+  private def skipsStage(world: World, phase: Phase): Boolean = phase != Phase.GameOver && SkipStageKeys.subsetOf(world.held)
 
   /**
    * Back door for testing: holding Ctrl + W + L + D together during a game shows which bricks hide a
@@ -86,46 +121,43 @@ object World {
    */
   private val RevealBonusKeys: Set[Key.Value] = Set(Key.Control, Key.W, Key.L, Key.D)
 
-  private def revealsBonuses(world: World, phase: Phase): Boolean = inGame(phase) && RevealBonusKeys.subsetOf(world.held)
-
-  private def inGame(phase: Phase): Boolean = phase match {
-    case Phase.Serve | Phase.Playing | Phase.Paused | Phase.StageCleared | Phase.LifeLost(_) => true
-    case _                                                                                    => false
-  }
+  private def revealsBonuses(world: World, phase: Phase): Boolean = phase != Phase.GameOver && RevealBonusKeys.subsetOf(world.held)
 
   private def isMovement(world: World, key: Key.Value): Boolean =
     key == world.bindings.left || key == world.bindings.right
 
   private def command(world: World, phase: Phase, key: Key.Value): (World, List[Effect]) = (phase, key) match {
-    case (Phase.Title | Phase.GameOver, Key.Space)             => show(world, Game.newGame)
-    case (Phase.StageCleared, Key.Space)                       => show(world, Game.nextStage(world.game))
-    case (Phase.Title, Key.K)                                  => show(world, world.game.copy(phase = Phase.RedefineKeys(None, None)))
-    case (Phase.Serve, Key.Space)                              => (world, List(Effect.RandomLaunchAngle))
-    case (Phase.Playing, Key.Space)                            => withGame(world)(GameLogic.action(world.game))
-    case (Phase.Playing, Key.P)                                => show(world, world.game.copy(phase = Phase.Paused))
-    case (Phase.Paused, Key.P)                                 => show(world, world.game.copy(phase = Phase.Playing))
-    case (_, Key.M)                                            => (world.copy(musicOn = !world.musicOn), Nil)
-    case (_, Key.Escape)                                       => show(world, Game.title)
-    case _                                                     => (world, Nil)
+    case (Phase.GameOver, Key.Space)     => startGame(world)
+    case (Phase.StageCleared, Key.Space) => show(world, Game.nextStage(world.game))
+    case (Phase.Serve, Key.Space)        => (world, List(Effect.RandomLaunchAngle))
+    case (Phase.Playing, Key.Space)      => withGame(world)(GameLogic.action(world.game))
+    case (Phase.Playing, Key.P)          => show(world, world.game.copy(phase = Phase.Paused))
+    case (Phase.Paused, Key.P)           => show(world, world.game.copy(phase = Phase.Playing))
+    case (_, Key.M)                      => toggleMusic(world)
+    case (_, Key.Escape)                 => toTitle(world)
+    case _                               => (world, Nil)
   }
 
   /** First key pressed becomes LEFT, second becomes RIGHT. ESC cancels and keeps the old keys. */
   private def redefine(world: World, left: Option[Key.Value], key: Key.Value): (World, List[Effect]) = (left, key) match {
-    case (_, Key.Escape) =>
-      show(world, Game.title)
-    case (_, k) if KeyBindings.Reserved.contains(k) =>
-      show(world, redefining(world, left, Some(s"$k is reserved, choose another key")))
-    case (None, k) =>
-      show(world, redefining(world, Some(k), None))
-    case (Some(l), k) if k == l =>
-      show(world, redefining(world, left, Some("RIGHT must be different from LEFT")))
+    case (_, Key.Escape)                            => (world.copy(screen = Screen.Title), Nil)
+    case (_, k) if KeyBindings.Reserved.contains(k) => redefining(world, left, Some(s"$k is reserved, choose another key"))
+    case (None, k)                                  => redefining(world, Some(k), None)
+    case (Some(l), k) if k == l                     => redefining(world, left, Some("RIGHT must be different from LEFT"))
     case (Some(l), k) =>
       val bindings = KeyBindings(l, k)
-      (world.copy(game = Game.title, bindings = bindings), List(Effect.SaveKeys(bindings)))
+      (world.copy(screen = Screen.Title, bindings = bindings), List(Effect.SaveKeys(bindings)))
   }
 
-  private def redefining(world: World, left: Option[Key.Value], error: Option[String]): Game =
-    world.game.copy(phase = Phase.RedefineKeys(left, error))
+  private def redefining(world: World, left: Option[Key.Value], error: Option[String]): (World, List[Effect]) =
+    (world.copy(screen = Screen.RedefineKeys(left, error)), Nil)
+
+  private def startGame(world: World): (World, List[Effect]) = (world.copy(screen = Screen.InGame, game = Game.newGame), Nil)
+
+  /** The game is dropped; a fresh one waits behind the menu. */
+  private def toTitle(world: World): (World, List[Effect]) = (world.copy(screen = Screen.Title, game = Game.newGame), Nil)
+
+  private def toggleMusic(world: World): (World, List[Effect]) = (world.copy(musicOn = !world.musicOn), Nil)
 
   private def show(world: World, game: Game): (World, List[Effect]) = (world.copy(game = game), Nil)
 
@@ -135,8 +167,8 @@ object World {
    * and speeds up with the ball, from the song's base tempo up to its max tempo.
    */
   def music(world: World): Music = world.game.phase match {
-    case Phase.Serve | Phase.Playing | Phase.LifeLost(_) if world.musicOn => songFor(world.game)
-    case _                                                                => Music.Silent
+    case Phase.Serve | Phase.Playing | Phase.LifeLost(_) if world.inGame && world.musicOn => songFor(world.game)
+    case _                                                                                => Music.Silent
   }
 
   private def songFor(game: Game): Music.Playing = {
